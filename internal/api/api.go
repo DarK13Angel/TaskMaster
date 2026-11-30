@@ -50,6 +50,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/labels", s.ListLabels)
 	mux.HandleFunc("POST /api/v1/labels", s.CreateLabel)
 	mux.HandleFunc("DELETE /api/v1/labels/{id}", s.DeleteLabel)
+	mux.HandleFunc("POST /api/v1/status-tags", s.CreateStatusTag)
+	mux.HandleFunc("PUT /api/v1/status-tags/reorder", s.ReorderStatusTags)
+	mux.HandleFunc("DELETE /api/v1/status-tags/{id}", s.DeleteStatusTag)
 	mux.HandleFunc("GET /api/v1/priorities", s.ListPriorities)
 
 	// Projects

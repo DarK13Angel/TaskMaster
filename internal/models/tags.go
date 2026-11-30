@@ -10,13 +10,14 @@ import (
 type StatusTag struct {
 	bun.BaseModel `bun:"table:status_tags,alias:st"`
 
-	ID         string `json:"id" bun:"id,pk"`
-	Name       string `json:"name" bun:"name,notnull,unique"`
-	Color      string `json:"color,omitempty" bun:"-"`
-	SortOrder  int    `json:"sort_order" bun:"sort_order,default:0"`
-	IsSystem   bool   `json:"is_system" bun:"is_system,default:false"`
-	IsInitial  bool   `json:"is_initial" bun:"is_initial,default:false"`
-	IsTerminal bool   `json:"is_terminal" bun:"is_terminal,default:false"`
+	ID         string  `json:"id" bun:"id,pk"`
+	ProjectID  *string `json:"project_id,omitempty" bun:"project_id,nullzero"`
+	Name       string  `json:"name" bun:"name,notnull"`
+	Color      string  `json:"color,omitempty" bun:"-"`
+	SortOrder  int     `json:"sort_order" bun:"sort_order,default:0"`
+	IsSystem   bool    `json:"is_system" bun:"is_system,default:false"`
+	IsInitial  bool    `json:"is_initial" bun:"is_initial,default:false"`
+	IsTerminal bool    `json:"is_terminal" bun:"is_terminal,default:false"`
 }
 
 // Priority Enum types
