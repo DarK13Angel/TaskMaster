@@ -18,7 +18,7 @@ import (
 func (s *Server) taskBaseSelect(model any) *bun.SelectQuery {
 	return s.DB.NewSelect().
 		Model(model).
-		Column("t.*").
+		Column("t.id", "t.project_id", "t.parent_task", "t.title", "t.notes", "t.status_id", "t.priority", "t.due_date", "t.created_at", "t.updated_at", "t.completed_at").
 		ColumnExpr("p.name AS project_name").
 		ColumnExpr("s.name AS status_name").
 		Join("JOIN projects p ON t.project_id = p.id").
@@ -69,7 +69,7 @@ func (s *Server) ListTasks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := q.Order("t.created_at DESC").Scan(r.Context()); err != nil {
-		utils.WriteError(w, http.StatusInternalServerError, "failed to query tasks")
+		utils.WriteError(w, http.StatusInternalServerError, "failed to query tasks: "+err.Error())
 		return
 	}
 
