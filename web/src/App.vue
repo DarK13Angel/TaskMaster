@@ -600,6 +600,69 @@ async function saveStatusTagOrder() {
   }
 }
 
+async function fetchTypeTags() {
+  try {
+    const res = await fetch('/api/v1/type-tags')
+    if (res.ok) {
+      typeTags.value = await res.json()
+    }
+  } catch (err) {
+    showToast('Failed to load type tags', 'error')
+  }
+}
+
+async function fetchLabels() {
+  try {
+    const res = await fetch('/api/v1/labels')
+    if (res.ok) {
+      labels.value = await res.json()
+    }
+  } catch (err) {
+    showToast('Failed to load labels', 'error')
+  }
+}
+
+async function handleCreateLabel() {
+  if (!newLabelName.value.trim()) {
+    showToast('Label name is required', 'error')
+    return
+  }
+  try {
+    const res = await fetch('/api/v1/labels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: newLabelName.value.trim(),
+        color: newLabelColor.value
+      })
+    })
+    if (!res.ok) {
+      const err = await res.json()
+      throw new Error(err.error || 'Failed to create label')
+    }
+    newLabelName.value = ''
+    showToast('Label created!', 'success')
+    await fetchLabels()
+  } catch (err) {
+    showToast(err.message, 'error')
+  }
+}
+
+async function handleDeleteLabel(labelId) {
+  try {
+    const res = await fetch(`/api/v1/labels/${labelId}`, { method: 'DELETE' })
+    if (!res.ok) throw new Error('Failed to delete label')
+    if (selectedLabelId.value === labelId) selectedLabelId.value = ''
+    if (newTask.label_id === labelId) newTask.label_id = ''
+    if (editingTask.label_id === labelId) editingTask.label_id = ''
+    showToast('Label deleted', 'info')
+    await fetchLabels()
+    await fetchTasks()
+  } catch (err) {
+    showToast(err.message, 'error')
+  }
+}
+
 async function fetchTasks() {
   try {
     const params = new URLSearchParams()
@@ -3118,6 +3181,64 @@ onUnmounted(() => {
 .add-status-card-actions {
   display: flex;
   gap: 8px;
+}
+
+.card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.type-tag-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+}
+
+.type-bug {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+
+.type-feature {
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.type-optimise {
+  border-color: rgba(250, 204, 21, 0.45);
+  color: #fde047;
+}
+
+.label-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid #38bdf8;
+  background: rgba(15, 23, 42, 0.7);
+}
+
+.add-label-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.label-color-group {
+  flex: 0 0 auto;
+}
+
+.color-picker {
+  width: 44px;
+  height: 36px;
+  padding: 2px !important;
+  cursor: pointer;
 }
 
 .parent-task-pill {
