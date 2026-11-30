@@ -48,7 +48,7 @@ func main() {
 		return
 	}
 
-	fmt.Println(" Connected to SQLite database (~/.taskmaster/taskmaster.db)")
+	fmt.Println(" Connected to SQLite database (./data/taskmaster.db)")
 
 	cfg := config.Load()
 

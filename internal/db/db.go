@@ -23,11 +23,7 @@ func InitDB() (*DB, error) {
 		appDir = os.Getenv("DATA_DIR")
 	}
 	if appDir == "" {
-		homeDir, err := os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("failed to get user home directory: %w", err)
-		}
-		appDir = filepath.Join(homeDir, ".taskmaster")
+		appDir = "data"
 	}
 
 	if err := os.MkdirAll(appDir, 0755); err != nil {
