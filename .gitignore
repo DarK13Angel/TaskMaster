@@ -15,6 +15,7 @@ bin/
 *.db-wal
 *.db-shm
 .taskmaster/
+data/
 
 # Dependencies
 node_modules/

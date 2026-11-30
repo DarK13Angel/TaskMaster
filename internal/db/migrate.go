@@ -4,8 +4,21 @@ import (
 	"github.com/google/uuid"
 )
 
-// migrate creates tables and default records if they don't exist
-func (db *DB) migrate() error {
+// TablesExist checks whether all required application tables exist in the database.
+func (db *DB) TablesExist() (bool, error) {
+	var count int
+	err := db.QueryRow(`
+		SELECT COUNT(*) FROM sqlite_master
+		WHERE type = 'table' AND name IN ('projects', 'status_tags', 'tasks', 'subtasks')
+	`).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	return count == 4, nil
+}
+
+// Migrate creates tables and default records if they don't exist
+func (db *DB) Migrate() error {
 	schema := `
 	CREATE TABLE IF NOT EXISTS projects (
 		id TEXT PRIMARY KEY,
@@ -28,10 +41,11 @@ func (db *DB) migrate() error {
 	CREATE TABLE IF NOT EXISTS tasks (
 		id TEXT PRIMARY KEY,
 		project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		parent_task TEXT REFERENCES tasks(id) ON DELETE SET NULL,
 		title TEXT NOT NULL,
 		notes TEXT,
 		status_id TEXT NOT NULL REFERENCES status_tags(id),
-		priority TEXT NOT NULL DEFAULT 'medium',
+		priority TEXT NOT NULL DEFAULT 'low',
 		due_date DATETIME,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -54,6 +68,7 @@ func (db *DB) migrate() error {
 	// Graceful upgrades for existing databases
 	_, _ = db.Exec("ALTER TABLE projects ADD COLUMN is_archived BOOLEAN DEFAULT 0;")
 	_, _ = db.Exec("ALTER TABLE projects ADD COLUMN historical_done_count INTEGER DEFAULT 0;")
+	_, _ = db.Exec("ALTER TABLE tasks ADD COLUMN parent_task TEXT REFERENCES tasks(id) ON DELETE SET NULL;")
 
 	return db.seedDefaults()
 }
