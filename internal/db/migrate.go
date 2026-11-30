@@ -9,12 +9,12 @@ func (db *DB) TablesExist() (bool, error) {
 	var count int
 	err := db.QueryRow(`
 		SELECT COUNT(*) FROM sqlite_master
-		WHERE type = 'table' AND name IN ('projects', 'status_tags', 'tasks', 'subtasks')
+		WHERE type = 'table' AND name IN ('projects', 'status_tags', 'labels', 'tasks', 'subtasks')
 	`).Scan(&count)
 	if err != nil {
 		return false, err
 	}
-	return count == 4, nil
+	return count == 5, nil
 }
 
 // Migrate creates tables and default records if they don't exist
@@ -38,6 +38,12 @@ func (db *DB) Migrate() error {
 		is_initial BOOLEAN DEFAULT 0,
 		is_terminal BOOLEAN DEFAULT 0
 	);
+	CREATE TABLE IF NOT EXISTS labels (
+		id TEXT PRIMARY KEY,
+		name TEXT UNIQUE NOT NULL,
+		color TEXT,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	);
 	CREATE TABLE IF NOT EXISTS tasks (
 		id TEXT PRIMARY KEY,
 		project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -45,6 +51,8 @@ func (db *DB) Migrate() error {
 		title TEXT NOT NULL,
 		notes TEXT,
 		status_id TEXT NOT NULL REFERENCES status_tags(id),
+		type_tag TEXT NOT NULL DEFAULT 'task',
+		label_id TEXT REFERENCES labels(id) ON DELETE SET NULL,
 		priority TEXT NOT NULL DEFAULT 'low',
 		due_date DATETIME,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -69,6 +77,8 @@ func (db *DB) Migrate() error {
 	_, _ = db.Exec("ALTER TABLE projects ADD COLUMN is_archived BOOLEAN DEFAULT 0;")
 	_, _ = db.Exec("ALTER TABLE projects ADD COLUMN historical_done_count INTEGER DEFAULT 0;")
 	_, _ = db.Exec("ALTER TABLE tasks ADD COLUMN parent_task TEXT REFERENCES tasks(id) ON DELETE SET NULL;")
+	_, _ = db.Exec("ALTER TABLE tasks ADD COLUMN type_tag TEXT NOT NULL DEFAULT 'task';")
+	_, _ = db.Exec("ALTER TABLE tasks ADD COLUMN label_id TEXT REFERENCES labels(id) ON DELETE SET NULL;")
 
 	return db.seedDefaults()
 }

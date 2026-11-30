@@ -16,6 +16,8 @@ type Task struct {
 	Title        string     `json:"title" bun:"title,notnull"`
 	Notes        string     `json:"notes,omitempty" bun:"notes"`
 	StatusID     string     `json:"status_id" bun:"status_id,notnull"`
+	TypeTag      TaskType   `json:"type_tag" bun:"type_tag,notnull,default:'task'"`
+	LabelID      *string    `json:"label_id,omitempty" bun:"label_id,nullzero"`
 	Priority     Priority   `json:"priority" bun:"priority,notnull,default:'low'"`
 	DueDate      *time.Time `json:"due_date,omitempty" bun:"due_date,nullzero"`
 	CreatedAt    time.Time  `json:"created_at" bun:"created_at,nullzero,notnull,default:current_timestamp"`
@@ -24,6 +26,8 @@ type Task struct {
 	StatusName   string     `json:"status_name,omitempty" bun:"status_name,scanonly"`
 	PriorityName string     `json:"priority_name,omitempty" bun:"priority_name,scanonly"`
 	ProjectName  string     `json:"project_name,omitempty" bun:"project_name,scanonly"`
+	LabelName    string     `json:"label_name,omitempty" bun:"label_name,scanonly"`
+	LabelColor   string     `json:"label_color,omitempty" bun:"label_color,scanonly"`
 
 	// Subtasks metadata
 	TotalSubtasks int       `json:"total_subtasks" bun:"total_subtasks,scanonly"`
@@ -33,6 +37,7 @@ type Task struct {
 	// Relations
 	Project           *Project   `json:"project,omitempty" bun:"rel:belongs-to,join:project_id=id"`
 	Status            *StatusTag `json:"status,omitempty" bun:"rel:belongs-to,join:status_id=id"`
+	Label             *Label     `json:"label,omitempty" bun:"rel:belongs-to,join:label_id=id"`
 	ParentTaskDetails *Task      `json:"parent_task_details,omitempty" bun:"rel:belongs-to,join:parent_task=id"`
 	ChildTasks        []Task     `json:"child_tasks,omitempty" bun:"rel:has-many,join:id=parent_task"`
 }

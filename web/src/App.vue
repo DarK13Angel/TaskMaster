@@ -20,12 +20,16 @@ function closeProjectMenu() {
 // Core Data
 const projects = ref([])
 const statusTags = ref([])
+const typeTags = ref(['task', 'bug', 'feature', 'optimise'])
+const labels = ref([])
 const tasks = ref([])
 const priorities = ref(['low', 'medium', 'high', 'urgent'])
 
 // Filters
 const selectedProject = ref('')
 const selectedPriority = ref('')
+const selectedTypeTag = ref('')
+const selectedLabelId = ref('')
 const searchQuery = ref('')
 
 // Modals
@@ -33,6 +37,7 @@ const isTaskModalOpen = ref(false)
 const isProjectModalOpen = ref(false)
 const isEditModalOpen = ref(false)
 const isProjectDetailModalOpen = ref(false)
+const isLabelsModalOpen = ref(false)
 const draggedTask = ref(null)
 
 // Toast
@@ -57,6 +62,8 @@ const newTask = reactive({
   project_id: '',
   parent_task: '',
   status_id: '',
+  type_tag: 'task',
+  label_id: '',
   priority: 'medium',
   due_date: '',
   notes: ''
@@ -69,6 +76,8 @@ const editingTask = reactive({
   project_id: '',
   parent_task: '',
   status_id: '',
+  type_tag: 'task',
+  label_id: '',
   priority: 'medium',
   due_date: '',
   notes: '',
@@ -76,6 +85,8 @@ const editingTask = reactive({
   child_tasks: []
 })
 const newSubtaskTitle = ref('')
+const newLabelName = ref('')
+const newLabelColor = ref('#38bdf8')
 
 const availableParentTasksForNew = computed(() => {
   if (!newTask.project_id) return []
@@ -91,6 +102,16 @@ function getParentTaskTitle(parentId) {
   if (!parentId) return ''
   const parent = tasks.value.find(t => t.id === parentId)
   return parent ? parent.title : 'Parent task'
+}
+
+function formatTypeTag(tag) {
+  const map = {
+    task: '📌 Task',
+    bug: '🐛 Bug',
+    feature: '✨ Feature',
+    optimise: '⚡ Optimise'
+  }
+  return map[tag] || '📌 Task'
 }
 
 function onNewTaskProjectChange() {
@@ -170,6 +191,8 @@ function openNewTaskModal(preselectedProjectId = null) {
 
   newTask.title = ''
   newTask.parent_task = ''
+  newTask.type_tag = 'task'
+  newTask.label_id = ''
   newTask.notes = ''
   newTask.due_date = ''
   newTask.priority = 'medium'
@@ -188,6 +211,8 @@ async function openEditModal(task) {
     editingTask.project_id = fullTask.project_id
     editingTask.parent_task = fullTask.parent_task || ''
     editingTask.status_id = fullTask.status_id
+    editingTask.type_tag = fullTask.type_tag || 'task'
+    editingTask.label_id = fullTask.label_id || ''
     editingTask.priority = fullTask.priority
     editingTask.notes = fullTask.notes || ''
     editingTask.due_date = fullTask.due_date ? fullTask.due_date.split('T')[0] : ''
@@ -313,6 +338,8 @@ async function handleSaveTaskEdits() {
     const payload = {
       title: editingTask.title.trim(),
       notes: editingTask.notes.trim(),
+      type_tag: editingTask.type_tag,
+      label_id: editingTask.label_id || '',
       priority: editingTask.priority,
       project_id: editingTask.project_id,
       parent_task: editingTask.parent_task || '',
@@ -444,6 +471,69 @@ async function fetchStatusTags() {
   }
 }
 
+async function fetchTypeTags() {
+  try {
+    const res = await fetch('/api/v1/type-tags')
+    if (res.ok) {
+      typeTags.value = await res.json()
+    }
+  } catch (err) {
+    showToast('Failed to load type tags', 'error')
+  }
+}
+
+async function fetchLabels() {
+  try {
+    const res = await fetch('/api/v1/labels')
+    if (res.ok) {
+      labels.value = await res.json()
+    }
+  } catch (err) {
+    showToast('Failed to load labels', 'error')
+  }
+}
+
+async function handleCreateLabel() {
+  if (!newLabelName.value.trim()) {
+    showToast('Label name is required', 'error')
+    return
+  }
+  try {
+    const res = await fetch('/api/v1/labels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: newLabelName.value.trim(),
+        color: newLabelColor.value
+      })
+    })
+    if (!res.ok) {
+      const err = await res.json()
+      throw new Error(err.error || 'Failed to create label')
+    }
+    newLabelName.value = ''
+    showToast('Label created!', 'success')
+    await fetchLabels()
+  } catch (err) {
+    showToast(err.message, 'error')
+  }
+}
+
+async function handleDeleteLabel(labelId) {
+  try {
+    const res = await fetch(`/api/v1/labels/${labelId}`, { method: 'DELETE' })
+    if (!res.ok) throw new Error('Failed to delete label')
+    if (selectedLabelId.value === labelId) selectedLabelId.value = ''
+    if (newTask.label_id === labelId) newTask.label_id = ''
+    if (editingTask.label_id === labelId) editingTask.label_id = ''
+    showToast('Label deleted', 'info')
+    await fetchLabels()
+    await fetchTasks()
+  } catch (err) {
+    showToast(err.message, 'error')
+  }
+}
+
 async function fetchTasks() {
   try {
     const params = new URLSearchParams()
@@ -451,6 +541,8 @@ async function fetchTasks() {
       params.append('project_id', selectedProject.value)
     }
     if (selectedPriority.value) params.append('priority', selectedPriority.value)
+    if (selectedTypeTag.value && currentView.value === 'board') params.append('type_tag', selectedTypeTag.value)
+    if (selectedLabelId.value && currentView.value === 'board') params.append('label_id', selectedLabelId.value)
     if (searchQuery.value) params.append('search', searchQuery.value)
 
     const activeP = projects.value.find(p => p.id === activeProjectId.value)
@@ -633,6 +725,8 @@ async function handleCreateTask() {
       project_id: newTask.project_id,
       parent_task: newTask.parent_task || null,
       status_id: newTask.status_id,
+      type_tag: newTask.type_tag,
+      label_id: newTask.label_id || null,
       priority: newTask.priority,
       notes: newTask.notes.trim(),
       due_date: newTask.due_date ? new Date(newTask.due_date).toISOString() : null
@@ -750,6 +844,8 @@ onMounted(async () => {
   window.addEventListener('click', closeProjectMenu)
   await fetchProjects()
   await fetchStatusTags()
+  await fetchTypeTags()
+  await fetchLabels()
   await fetchTasks()
 })
 
@@ -789,6 +885,10 @@ onUnmounted(() => {
 
       <!-- Action Buttons -->
       <div class="header-right">
+        <button type="button" class="btn-secondary" @click="isLabelsModalOpen = true">
+          🏷️ Labels
+        </button>
+
         <!-- New Project Button (Only on Overview page) -->
         <button v-if="currentView === 'overview'" class="btn-secondary" @click="isProjectModalOpen = true">
           <span>+</span> New Project
@@ -1124,6 +1224,8 @@ onUnmounted(() => {
           >
             <div class="task-row-left">
               <span class="badge" :class="'badge-' + t.priority">{{ t.priority }}</span>
+              <span class="type-tag-pill" :class="'type-' + (t.type_tag || 'task')">{{ formatTypeTag(t.type_tag) }}</span>
+              <span v-if="t.label_name" class="label-pill" :style="{ borderColor: t.label_color || '#38bdf8', color: t.label_color || '#38bdf8' }">{{ t.label_name }}</span>
               <span class="task-row-title">{{ t.title }}</span>
               <span v-if="t.parent_task" class="parent-task-pill" :title="'Parent: ' + getParentTaskTitle(t.parent_task)">↳ {{ getParentTaskTitle(t.parent_task) }}</span>
               <span v-if="t.total_subtasks > 0" class="subtask-mini-pill">☑️ {{ t.done_subtasks }}/{{ t.total_subtasks }}</span>
@@ -1178,6 +1280,16 @@ onUnmounted(() => {
             <option value="medium">Medium</option>
             <option value="low">Low</option>
           </select>
+
+          <select v-model="selectedTypeTag" @change="fetchTasks" class="priority-select">
+            <option value="">All Types</option>
+            <option v-for="tt in typeTags" :key="tt" :value="tt">{{ formatTypeTag(tt) }}</option>
+          </select>
+
+          <select v-model="selectedLabelId" @change="fetchTasks" class="priority-select">
+            <option value="">All Labels</option>
+            <option v-for="lbl in labels" :key="lbl.id" :value="lbl.id">{{ lbl.name }}</option>
+          </select>
         </div>
       </div>
 
@@ -1209,9 +1321,21 @@ onUnmounted(() => {
             @click="openEditModal(task)"
           >
             <div class="card-top">
-              <span class="badge" :class="'badge-' + task.priority">
-                {{ task.priority }}
-              </span>
+              <div class="card-badges">
+                <span class="badge" :class="'badge-' + task.priority">
+                  {{ task.priority }}
+                </span>
+                <span class="type-tag-pill" :class="'type-' + (task.type_tag || 'task')">
+                  {{ formatTypeTag(task.type_tag) }}
+                </span>
+                <span
+                  v-if="task.label_name"
+                  class="label-pill"
+                  :style="{ borderColor: task.label_color || '#38bdf8', color: task.label_color || '#38bdf8' }"
+                >
+                  {{ task.label_name }}
+                </span>
+              </div>
               <button class="btn-card-delete" @click.stop="deleteTask(task.id)" title="Delete Task">×</button>
             </div>
 
@@ -1295,6 +1419,23 @@ onUnmounted(() => {
             </div>
           </div>
 
+          <div class="form-row">
+            <div class="form-group">
+              <label for="new-task-type">Type Tag</label>
+              <select id="new-task-type" name="type_tag" v-model="newTask.type_tag">
+                <option v-for="tt in typeTags" :key="tt" :value="tt">{{ formatTypeTag(tt) }}</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="new-task-label">Label (optional)</label>
+              <select id="new-task-label" name="label_id" v-model="newTask.label_id">
+                <option value="">None</option>
+                <option v-for="lbl in labels" :key="lbl.id" :value="lbl.id">{{ lbl.name }}</option>
+              </select>
+            </div>
+          </div>
+
           <div class="form-group">
             <label for="new-task-parent">Parent Task (optional)</label>
             <select id="new-task-parent" name="parent_task" v-model="newTask.parent_task" :disabled="!newTask.project_id">
@@ -1367,6 +1508,23 @@ onUnmounted(() => {
             <div class="form-group">
               <label for="edit-task-due">Due Date</label>
               <input id="edit-task-due" name="due_date" type="date" v-model="editingTask.due_date" />
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="edit-task-type">Type Tag</label>
+              <select id="edit-task-type" name="type_tag" v-model="editingTask.type_tag">
+                <option v-for="tt in typeTags" :key="tt" :value="tt">{{ formatTypeTag(tt) }}</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="edit-task-label">Label (optional)</label>
+              <select id="edit-task-label" name="label_id" v-model="editingTask.label_id">
+                <option value="">None</option>
+                <option v-for="lbl in labels" :key="lbl.id" :value="lbl.id">{{ lbl.name }}</option>
+              </select>
             </div>
           </div>
 
@@ -1540,6 +1698,53 @@ onUnmounted(() => {
                 Save Info
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Manage Custom Labels -->
+    <div v-if="isLabelsModalOpen" class="modal-overlay" @click.self="isLabelsModalOpen = false">
+      <div class="modal">
+        <div class="modal-header">
+          <h2>🏷️ Manage Custom Labels</h2>
+          <button type="button" class="btn-close" @click="isLabelsModalOpen = false">×</button>
+        </div>
+        <div class="modal-body">
+          <form @submit.prevent="handleCreateLabel" class="add-label-form">
+            <div class="form-group">
+              <label for="new-label-name">Label Name</label>
+              <input
+                id="new-label-name"
+                name="label_name"
+                type="text"
+                v-model="newLabelName"
+                placeholder="e.g. DB, Backend, UI/UX"
+                required
+              />
+            </div>
+            <div class="form-group label-color-group">
+              <label for="new-label-color">Color</label>
+              <input id="new-label-color" name="label_color" type="color" v-model="newLabelColor" class="color-picker" />
+            </div>
+            <button type="submit" class="btn-primary btn-sm">+ Add</button>
+          </form>
+
+          <div class="subtask-list">
+            <div v-if="labels.length === 0" class="empty-state">
+              No custom labels yet. Add labels like DB, Backend, or UI/UX above.
+            </div>
+            <div v-for="lbl in labels" :key="lbl.id" class="subtask-item">
+              <span class="label-pill" :style="{ borderColor: lbl.color || '#38bdf8', color: lbl.color || '#38bdf8' }">
+                {{ lbl.name }}
+              </span>
+              <span class="subtask-title"></span>
+              <button type="button" class="btn-subtask-del" @click="handleDeleteLabel(lbl.id)" title="Delete Label">×</button>
+            </div>
+          </div>
+
+          <div class="modal-actions">
+            <button type="button" class="btn-secondary" @click="isLabelsModalOpen = false">Done</button>
           </div>
         </div>
       </div>
@@ -2599,6 +2804,64 @@ onUnmounted(() => {
   border: 1px solid rgba(59, 130, 246, 0.2);
   padding: 2px 6px;
   border-radius: 4px;
+}
+
+.card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.type-tag-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+}
+
+.type-bug {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+
+.type-feature {
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.type-optimise {
+  border-color: rgba(250, 204, 21, 0.45);
+  color: #fde047;
+}
+
+.label-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid #38bdf8;
+  background: rgba(15, 23, 42, 0.7);
+}
+
+.add-label-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.label-color-group {
+  flex: 0 0 auto;
+}
+
+.color-picker {
+  width: 44px;
+  height: 36px;
+  padding: 2px !important;
+  cursor: pointer;
 }
 
 .parent-task-pill {

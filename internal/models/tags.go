@@ -1,6 +1,10 @@
 package models
 
-import "github.com/uptrace/bun"
+import (
+	"time"
+
+	"github.com/uptrace/bun"
+)
 
 // StatusTag represents an ordered column/stage in the task pipeline
 type StatusTag struct {
@@ -49,4 +53,34 @@ func (p Priority) PriorityWeight() int {
 	default:
 		return 0 //Default to low if invalid
 	}
+}
+
+// TaskType represents the category/type tag of a task.
+type TaskType string
+
+const (
+	TaskTypeTask     TaskType = "task"
+	TaskTypeBug      TaskType = "bug"
+	TaskTypeFeature  TaskType = "feature"
+	TaskTypeOptimise TaskType = "optimise"
+)
+
+// IsValid checks whether TaskType is a valid enum value.
+func (t TaskType) IsValid() bool {
+	switch t {
+	case TaskTypeTask, TaskTypeBug, TaskTypeFeature, TaskTypeOptimise:
+		return true
+	default:
+		return false
+	}
+}
+
+// Label represents a user-defined custom label (e.g. DB, Backend, UI/UX).
+type Label struct {
+	bun.BaseModel `bun:"table:labels,alias:l"`
+
+	ID        string    `json:"id" bun:"id,pk"`
+	Name      string    `json:"name" bun:"name,notnull,unique"`
+	Color     string    `json:"color,omitempty" bun:"color"`
+	CreatedAt time.Time `json:"created_at" bun:"created_at,nullzero,notnull,default:current_timestamp"`
 }
