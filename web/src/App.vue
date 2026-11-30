@@ -34,6 +34,11 @@ const isProjectModalOpen = ref(false)
 const isEditModalOpen = ref(false)
 const isProjectDetailModalOpen = ref(false)
 const draggedTask = ref(null)
+const draggedColumnId = ref(null)
+
+// Inline + Add Status column state
+const isAddingStatusColumn = ref(false)
+const newBoardStatusName = ref('')
 
 // Toast
 const toast = reactive({
@@ -420,6 +425,7 @@ function openProjectBoard(projectId) {
   }
   selectedProject.value = projectId
   currentView.value = 'board'
+  fetchStatusTags(projectId)
   fetchTasks()
 }
 
@@ -433,14 +439,74 @@ async function fetchProjects() {
   }
 }
 
-async function fetchStatusTags() {
+async function fetchStatusTags(projectId = selectedProject.value) {
   try {
-    const res = await fetch('/api/v1/status-tags')
+    const url = projectId ? `/api/v1/status-tags?project_id=${encodeURIComponent(projectId)}` : '/api/v1/status-tags'
+    const res = await fetch(url)
     if (res.ok) {
       statusTags.value = await res.json()
     }
   } catch (err) {
     showToast('Failed to load status tags', 'error')
+  }
+}
+
+async function handleCreateStatusTag() {
+  const name = newBoardStatusName.value.trim()
+  if (!name) {
+    showToast('Status name is required', 'error')
+    return
+  }
+  const lastStatus = statusTags.value[statusTags.value.length - 1]
+  try {
+    const res = await fetch('/api/v1/status-tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project_id: selectedProject.value || null,
+        name,
+        after_status_id: lastStatus ? lastStatus.id : ''
+      })
+    })
+    if (!res.ok) {
+      const err = await res.json()
+      throw new Error(err.error || 'Failed to create status tag')
+    }
+    newBoardStatusName.value = ''
+    isAddingStatusColumn.value = false
+    showToast('Status column added! Drag header to reorder.', 'success')
+    await fetchStatusTags()
+  } catch (err) {
+    showToast(err.message, 'error')
+  }
+}
+
+async function handleDeleteStatusTag(tagId) {
+  try {
+    const res = await fetch(`/api/v1/status-tags/${tagId}`, { method: 'DELETE' })
+    if (!res.ok) {
+      const err = await res.json()
+      throw new Error(err.error || 'Failed to delete status tag')
+    }
+    showToast('Custom status deleted', 'info')
+    await fetchStatusTags()
+  } catch (err) {
+    showToast(err.message, 'error')
+  }
+}
+
+async function saveStatusTagOrder() {
+  try {
+    const res = await fetch('/api/v1/status-tags/reorder', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ordered_ids: statusTags.value.map(s => s.id) })
+    })
+    if (!res.ok) throw new Error('Failed to save status order')
+    showToast('Status order updated', 'success')
+  } catch (err) {
+    showToast(err.message, 'error')
+    await fetchStatusTags()
   }
 }
 
@@ -727,12 +793,42 @@ async function deleteTask(taskId) {
   }
 }
 
-// Drag & drop
-function onDragStart(task) {
+// Drag & drop (tasks & status columns)
+function onDragStart(task, event) {
+  if (event) event.stopPropagation()
+  draggedColumnId.value = null
   draggedTask.value = task
 }
 
+function onColumnDragStart(col, event) {
+  draggedTask.value = null
+  draggedColumnId.value = col.id
+  if (event?.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+  }
+}
+
+async function onColumnDrop(targetCol) {
+  const fromId = draggedColumnId.value
+  draggedColumnId.value = null
+  if (!fromId || !targetCol || fromId === targetCol.id) return
+
+  const fromIdx = statusTags.value.findIndex(s => s.id === fromId)
+  const toIdx = statusTags.value.findIndex(s => s.id === targetCol.id)
+  if (fromIdx === -1 || toIdx === -1) return
+
+  const updated = [...statusTags.value]
+  const [moved] = updated.splice(fromIdx, 1)
+  updated.splice(toIdx, 0, moved)
+  statusTags.value = updated
+  await saveStatusTagOrder()
+}
+
 function onDrop(targetStatus) {
+  if (draggedColumnId.value && targetStatus) {
+    onColumnDrop(targetStatus)
+    return
+  }
   if (draggedTask.value && targetStatus) {
     moveTask(draggedTask.value, targetStatus.id)
     draggedTask.value = null
@@ -1153,8 +1249,8 @@ onUnmounted(() => {
       <div class="board-toolbar">
         <div class="toolbar-left">
           <div class="project-picker">
-            <label>Project:</label>
-            <select v-model="selectedProject" @change="fetchTasks">
+            <label for="board-project-select">Project:</label>
+            <select id="board-project-select" v-model="selectedProject" @change="fetchStatusTags(); fetchTasks()">
               <option value="">All Projects</option>
               <option v-for="p in projects.filter(p => !p.is_archived)" :key="p.id" :value="p.id">{{ p.name }}</option>
             </select>
@@ -1190,12 +1286,30 @@ onUnmounted(() => {
         @dragover.prevent
         @drop="onDrop(col)"
       >
-        <div class="column-header">
+        <div
+          class="column-header column-draggable"
+          draggable="true"
+          title="Drag column to reorder"
+          @dragstart="onColumnDragStart(col, $event)"
+          @dragend="draggedColumnId = null"
+        >
           <div class="column-title-group">
+            <span class="drag-handle" aria-hidden="true">⋮⋮</span>
             <span class="column-dot" :class="'dot-' + col.name.toLowerCase().replace(/\s+/g, '-')"></span>
             <h3>{{ col.name }}</h3>
           </div>
-          <span class="task-count">{{ tasksForStatus(col.id).length }}</span>
+          <div class="column-header-actions">
+            <span class="task-count">{{ tasksForStatus(col.id).length }}</span>
+            <button
+              v-if="!col.is_system"
+              type="button"
+              class="btn-column-delete"
+              title="Delete custom status"
+              @click.stop="handleDeleteStatusTag(col.id)"
+            >
+              ×
+            </button>
+          </div>
         </div>
 
         <!-- Task Cards List -->
@@ -1205,7 +1319,7 @@ onUnmounted(() => {
             :key="task.id" 
             class="card"
             draggable="true"
-            @dragstart="onDragStart(task)"
+            @dragstart="onDragStart(task, $event)"
             @click="openEditModal(task)"
           >
             <div class="card-top">
@@ -1254,6 +1368,37 @@ onUnmounted(() => {
             Drop task here
           </div>
         </div>
+      </div>
+
+      <!-- + Add Custom Status Column after last status -->
+      <div class="add-status-column">
+        <button
+          v-if="!isAddingStatusColumn"
+          type="button"
+          class="btn-add-status-col"
+          title="Add custom status column"
+          @click="isAddingStatusColumn = true"
+        >
+          <span class="add-status-plus">+</span>
+          <span>Add Status</span>
+        </button>
+
+        <form v-else class="add-status-card" @submit.prevent="handleCreateStatusTag">
+          <label for="board-new-status-name">New Status Name</label>
+          <input
+            id="board-new-status-name"
+            name="status_name"
+            type="text"
+            v-model="newBoardStatusName"
+            placeholder="e.g. Research, In Review"
+            autofocus
+            required
+          />
+          <div class="add-status-card-actions">
+            <button type="submit" class="btn-primary btn-sm">Add</button>
+            <button type="button" class="btn-secondary btn-sm" @click="isAddingStatusColumn = false; newBoardStatusName = ''">Cancel</button>
+          </div>
+        </form>
       </div>
     </main>
   </div>
@@ -2599,6 +2744,117 @@ onUnmounted(() => {
   border: 1px solid rgba(59, 130, 246, 0.2);
   padding: 2px 6px;
   border-radius: 4px;
+}
+
+.column-draggable {
+  cursor: grab;
+}
+
+.column-draggable:active {
+  cursor: grabbing;
+}
+
+.drag-handle {
+  color: #64748b;
+  font-size: 12px;
+  letter-spacing: -1px;
+  user-select: none;
+}
+
+.column-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-column-delete {
+  background: none;
+  border: none;
+  color: #64748b;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.btn-column-delete:hover {
+  color: #f87171;
+}
+
+.add-status-column {
+  flex: 0 0 220px;
+  display: flex;
+  flex-direction: column;
+  align-self: flex-start;
+}
+
+.btn-add-status-col {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 2px dashed rgba(56, 189, 248, 0.35);
+  background: rgba(17, 24, 39, 0.65);
+  color: #7dd3fc;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+}
+
+.btn-add-status-col:hover {
+  border-color: #38bdf8;
+  background: rgba(22, 32, 51, 0.9);
+  color: #f8fafc;
+}
+
+.btn-add-status-col:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.add-status-plus {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.add-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #111827;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
+.add-status-card label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+.add-status-card input {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  background: #162033;
+  color: #f1f5f9;
+  font-size: 13px;
+  outline: none;
+}
+
+.add-status-card input:focus-visible {
+  border-color: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.4);
+}
+
+.add-status-card-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .parent-task-pill {
