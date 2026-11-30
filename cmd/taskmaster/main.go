@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -16,7 +17,13 @@ import (
 
 func main() {
 	forceMigrate := flag.Bool("force-migrate", false, "Force run database migrations and exit")
+	debugMode := flag.Bool("debug", false, "Enable debug logging for HTTP requests and SQL queries")
 	flag.Parse()
+
+	if *debugMode {
+		slog.SetLogLoggerLevel(slog.LevelDebug)
+		slog.Debug("debug logging enabled")
+	}
 
 	fmt.Println("🚀 TaskMaster service starting...")
 
@@ -25,6 +32,10 @@ func main() {
 		log.Fatalf("Failed to initialise database: %v", err)
 	}
 	defer database.Close()
+
+	if *debugMode {
+		database.EnableDebug()
+	}
 
 	if *forceMigrate {
 		fmt.Println("Running forced database migration...")
