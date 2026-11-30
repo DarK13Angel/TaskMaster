@@ -44,11 +44,15 @@ func (s *Server) Routes() http.Handler {
 		utils.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok", "app": "TaskMaster"})
 	})
 
-	// Status Tags & Priorities
+	// Status Tags, Type Tags, Labels & Priorities
 	mux.HandleFunc("GET /api/v1/status-tags", s.ListStatusTags)
 	mux.HandleFunc("POST /api/v1/status-tags", s.CreateStatusTag)
 	mux.HandleFunc("PUT /api/v1/status-tags/reorder", s.ReorderStatusTags)
 	mux.HandleFunc("DELETE /api/v1/status-tags/{id}", s.DeleteStatusTag)
+	mux.HandleFunc("GET /api/v1/type-tags", s.ListTypeTags)
+	mux.HandleFunc("GET /api/v1/labels", s.ListLabels)
+	mux.HandleFunc("POST /api/v1/labels", s.CreateLabel)
+	mux.HandleFunc("DELETE /api/v1/labels/{id}", s.DeleteLabel)
 	mux.HandleFunc("GET /api/v1/priorities", s.ListPriorities)
 
 	// Projects

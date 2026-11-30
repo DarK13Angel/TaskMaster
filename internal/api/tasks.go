@@ -21,8 +21,25 @@ func (s *Server) taskBaseSelect(model any) *bun.SelectQuery {
 		Column("t.*").
 		ColumnExpr("p.name AS project_name").
 		ColumnExpr("s.name AS status_name").
+		ColumnExpr("COALESCE(l.name, '') AS label_name").
+		ColumnExpr("COALESCE(l.color, '') AS label_color").
 		Join("JOIN projects p ON t.project_id = p.id").
-		Join("JOIN status_tags s ON t.status_id = s.id")
+		Join("JOIN status_tags s ON t.status_id = s.id").
+		Join("LEFT JOIN labels l ON t.label_id = l.id")
+}
+
+func (s *Server) validateLabelID(ctx context.Context, labelID string) error {
+	exists, err := s.DB.NewSelect().
+		Model((*models.Label)(nil)).
+		Where("id = ?", labelID).
+		Exists(ctx)
+	if err != nil {
+		return errors.New("failed to validate label_id")
+	}
+	if !exists {
+		return errors.New("invalid label_id")
+	}
+	return nil
 }
 
 func (s *Server) validateParentTask(ctx context.Context, parentID, projectID, selfTaskID string) error {
@@ -62,6 +79,12 @@ func (s *Server) ListTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	if priority := r.URL.Query().Get("priority"); priority != "" {
 		q = q.Where("t.priority = ?", priority)
+	}
+	if typeTag := r.URL.Query().Get("type_tag"); typeTag != "" {
+		q = q.Where("t.type_tag = ?", typeTag)
+	}
+	if labelID := r.URL.Query().Get("label_id"); labelID != "" {
+		q = q.Where("t.label_id = ?", labelID)
 	}
 	if search := r.URL.Query().Get("search"); search != "" {
 		pattern := "%" + search + "%"
@@ -121,6 +144,8 @@ func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {
 		Title      string          `json:"title"`
 		Notes      string          `json:"notes"`
 		StatusID   string          `json:"status_id"`
+		TypeTag    models.TaskType `json:"type_tag"`
+		LabelID    *string         `json:"label_id"`
 		Priority   models.Priority `json:"priority"`
 		DueDate    *time.Time      `json:"due_date"`
 	}
@@ -178,6 +203,21 @@ func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var labelID *string
+	if req.LabelID != nil {
+		if trimmed := strings.TrimSpace(*req.LabelID); trimmed != "" {
+			if err := s.validateLabelID(r.Context(), trimmed); err != nil {
+				utils.WriteError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			labelID = &trimmed
+		}
+	}
+
+	if !req.TypeTag.IsValid() {
+		req.TypeTag = models.TaskTypeTask
+	}
+
 	if !req.Priority.IsValid() {
 		req.Priority = models.PriorityMedium
 	}
@@ -190,6 +230,8 @@ func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {
 		Title:      req.Title,
 		Notes:      req.Notes,
 		StatusID:   targetStatus.ID,
+		TypeTag:    req.TypeTag,
+		LabelID:    labelID,
 		Priority:   req.Priority,
 		DueDate:    req.DueDate,
 	}
@@ -203,6 +245,7 @@ func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {
 		"id":        id,
 		"title":     req.Title,
 		"status_id": targetStatus.ID,
+		"type_tag":  string(req.TypeTag),
 		"priority":  string(req.Priority),
 	})
 }
@@ -218,6 +261,8 @@ func (s *Server) UpdateTask(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Title      *string          `json:"title"`
 		Notes      *string          `json:"notes"`
+		TypeTag    *models.TaskType `json:"type_tag"`
+		LabelID    *string          `json:"label_id"`
 		Priority   *models.Priority `json:"priority"`
 		DueDate    *time.Time       `json:"due_date"`
 		ProjectID  *string          `json:"project_id"`
@@ -241,6 +286,23 @@ func (s *Server) UpdateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Priority != nil && req.Priority.IsValid() {
 		q = q.Set("priority = ?", *req.Priority)
+		hasUpdates = true
+	}
+	if req.TypeTag != nil && req.TypeTag.IsValid() {
+		q = q.Set("type_tag = ?", *req.TypeTag)
+		hasUpdates = true
+	}
+	if req.LabelID != nil {
+		trimmed := strings.TrimSpace(*req.LabelID)
+		if trimmed == "" {
+			q = q.Set("label_id = NULL")
+		} else {
+			if err := s.validateLabelID(r.Context(), trimmed); err != nil {
+				utils.WriteError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			q = q.Set("label_id = ?", trimmed)
+		}
 		hasUpdates = true
 	}
 	if req.DueDate != nil {
