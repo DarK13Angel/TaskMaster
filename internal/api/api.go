@@ -2,9 +2,11 @@ package api
 
 import (
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"taskmaster/internal/cleanup"
 	"taskmaster/internal/db"
@@ -35,7 +37,35 @@ func enableCORS(next http.Handler) http.Handler {
 	})
 }
 
-// Routes registers all API endpoints and applies CORS middleware
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !slog.Default().Enabled(r.Context(), slog.LevelDebug) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		slog.Debug("http request",
+			"method", r.Method,
+			"path", r.URL.RequestURI(),
+			"status", rec.status,
+			"duration", time.Since(start).String(),
+		)
+	})
+}
+
+// Routes registers all API endpoints and applies CORS and debug logging middleware
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 
@@ -46,6 +76,9 @@ func (s *Server) Routes() http.Handler {
 
 	// Status Tags, Type Tags, Labels & Priorities
 	mux.HandleFunc("GET /api/v1/status-tags", s.ListStatusTags)
+	mux.HandleFunc("POST /api/v1/status-tags", s.CreateStatusTag)
+	mux.HandleFunc("PUT /api/v1/status-tags/reorder", s.ReorderStatusTags)
+	mux.HandleFunc("DELETE /api/v1/status-tags/{id}", s.DeleteStatusTag)
 	mux.HandleFunc("GET /api/v1/type-tags", s.ListTypeTags)
 	mux.HandleFunc("GET /api/v1/labels", s.ListLabels)
 	mux.HandleFunc("POST /api/v1/labels", s.CreateLabel)
@@ -100,7 +133,7 @@ func (s *Server) Routes() http.Handler {
 		})
 	}
 
-	return enableCORS(mux)
+	return logRequests(enableCORS(mux))
 }
 
 // TriggerCleanup manually runs the purge routine with an optional ?days= query param (defaults to 30)

@@ -12,6 +12,7 @@ type Project struct {
 	ID                  string    `json:"id" bun:"id,pk"`
 	Name                string    `json:"name" bun:"name,notnull"`
 	Description         string    `json:"description,omitempty" bun:"description"`
+	Priority            Priority  `json:"priority" bun:"priority,notnull,default:'medium'"`
 	SortOrder           int       `json:"sort_order" bun:"sort_order,default:0"`
 	IsArchived          bool      `json:"is_archived" bun:"is_archived,default:false"`
 	HistoricalDoneCount int       `json:"historical_done_count" bun:"historical_done_count,default:0"`

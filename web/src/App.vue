@@ -39,6 +39,12 @@ const isEditModalOpen = ref(false)
 const isProjectDetailModalOpen = ref(false)
 const isLabelsModalOpen = ref(false)
 const draggedTask = ref(null)
+const draggedColumnId = ref(null)
+
+// Inline + Add Status column state
+const isAddingStatusColumn = ref(false)
+const newBoardStatusName = ref('')
+const newBoardStatusColor = ref('#38bdf8')
 
 // Toast
 const toast = reactive({
@@ -131,6 +137,7 @@ const projectDetail = reactive({
   id: '',
   name: '',
   description: '',
+  priority: 'medium',
   is_archived: false,
   historical_done_count: 0,
   total: 0,
@@ -146,6 +153,7 @@ const projectDetail = reactive({
 // New Project form state
 const newProjectName = ref('')
 const newProjectDesc = ref('')
+const newProjectPriority = ref('medium')
 
 // Retention & Cleanup
 const retentionDays = ref(30)
@@ -230,6 +238,7 @@ function openProjectDetailModal(pSummary) {
   projectDetail.id = pSummary.id
   projectDetail.name = pSummary.name
   projectDetail.description = pSummary.description || ''
+  projectDetail.priority = pSummary.priority || 'medium'
   projectDetail.is_archived = !!pSummary.is_archived
   projectDetail.historical_done_count = pSummary.historical_done_count || 0
   projectDetail.total = pSummary.total
@@ -265,7 +274,8 @@ async function handleSaveProjectEdits() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: projectDetail.name.trim(),
-        description: projectDetail.description.trim()
+        description: projectDetail.description.trim(),
+        priority: projectDetail.priority
       })
     })
 
@@ -447,6 +457,7 @@ function openProjectBoard(projectId) {
   }
   selectedProject.value = projectId
   currentView.value = 'board'
+  fetchStatusTags(projectId)
   fetchTasks()
 }
 
@@ -460,9 +471,10 @@ async function fetchProjects() {
   }
 }
 
-async function fetchStatusTags() {
+async function fetchStatusTags(projectId = selectedProject.value) {
   try {
-    const res = await fetch('/api/v1/status-tags')
+    const url = projectId ? `/api/v1/status-tags?project_id=${encodeURIComponent(projectId)}` : '/api/v1/status-tags'
+    const res = await fetch(url)
     if (res.ok) {
       statusTags.value = await res.json()
     }
@@ -533,6 +545,75 @@ async function handleDeleteLabel(labelId) {
     showToast(err.message, 'error')
   }
 }
+
+async function handleCreateStatusTag() {
+  const name = newBoardStatusName.value.trim()
+  if (!name) {
+    showToast('Status name is required', 'error')
+    return
+  }
+  const lastStatus = statusTags.value[statusTags.value.length - 1]
+  try {
+    const res = await fetch('/api/v1/status-tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project_id: selectedProject.value || null,
+        name,
+        color: newBoardStatusColor.value,
+        after_status_id: lastStatus ? lastStatus.id : ''
+      })
+    })
+    if (!res.ok) {
+      const err = await res.json()
+      throw new Error(err.error || 'Failed to create status tag')
+    }
+    newBoardStatusName.value = ''
+    newBoardStatusColor.value = '#38bdf8'
+    isAddingStatusColumn.value = false
+    showToast('Status column added! Drag header to reorder.', 'success')
+    await fetchStatusTags()
+  } catch (err) {
+    showToast(err.message, 'error')
+  }
+}
+
+async function handleDeleteStatusTag(col) {
+  const count = tasksForStatus(col.id).length
+  if (count > 0) {
+    showToast(`Cannot delete "${col.name}" while ${count} task(s) are in this status`, 'error')
+    return
+  }
+  if (!confirm(`Delete custom status "${col.name}"?`)) return
+
+  try {
+    const res = await fetch(`/api/v1/status-tags/${col.id}`, { method: 'DELETE' })
+    if (!res.ok) {
+      const err = await res.json()
+      throw new Error(err.error || 'Failed to delete status tag')
+    }
+    showToast('Custom status deleted', 'info')
+    await fetchStatusTags()
+  } catch (err) {
+    showToast(err.message, 'error')
+  }
+}
+
+async function saveStatusTagOrder() {
+  try {
+    const res = await fetch('/api/v1/status-tags/reorder', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ordered_ids: statusTags.value.map(s => s.id) })
+    })
+    if (!res.ok) throw new Error('Failed to save status order')
+    showToast('Status order updated', 'success')
+  } catch (err) {
+    showToast(err.message, 'error')
+    await fetchStatusTags()
+  }
+}
+
 
 async function fetchTasks() {
   try {
@@ -628,17 +709,44 @@ const focusTasks = computed(() => {
     .slice(0, 5)
 })
 
-// Project summaries with Lifetime Done counts and health
+// Due & Overdue tasks for Home Dashboard (Active Projects Only)
+const dueTasks = computed(() => {
+  const now = Date.now()
+  const activeProjectIds = new Set(projects.value.filter(p => !p.is_archived).map(p => p.id))
+
+  return tasks.value
+    .filter(t => activeProjectIds.has(t.project_id) && t.due_date && t.status_name !== 'Done' && t.status_name !== 'Killed')
+    .map(t => {
+      const dueMs = new Date(t.due_date).getTime()
+      const isOverdue = dueMs < now
+      const dueSoon = !isOverdue && (dueMs - now) < (48 * 60 * 60 * 1000)
+      return { ...t, dueMs, isOverdue, dueSoon }
+    })
+    .sort((a, b) => a.dueMs - b.dueMs)
+})
+
+// Project summaries with Lifetime Done counts, health, and priority ordering score
+// Formula: ProjectScore = ProjectMult * sum(TaskPriorityWeight for InProgress tasks) + ProjectMult
+// Task weights: low=1, medium=2, high=4, urgent=6 (3 high=12 > 5 medium=10; 7 low=7 > 1 urgent=6)
+// Project multipliers: low=1.0, medium=1.25, high=1.6, urgent=2.0
 const projectSummaries = computed(() => {
   const now = Date.now()
+  const taskWeights = { low: 1, medium: 2, high: 4, urgent: 6 }
+  const projectMultipliers = { low: 1.0, medium: 1.25, high: 1.6, urgent: 2.0 }
 
   return projects.value.map(p => {
     const pTasks = tasks.value.filter(t => t.project_id === p.id)
     const total = pTasks.length
     const done = pTasks.filter(t => t.status_name === 'Done').length
-    const inProg = pTasks.filter(t => t.status_name === 'In Progress').length
+    const inProgTasks = pTasks.filter(t => t.status_name === 'In Progress')
+    const inProg = inProgTasks.length
     const pending = pTasks.filter(t => t.status_name === 'Backlog' || t.status_name === 'ToDo').length
     const overdue = pTasks.filter(t => t.status_name !== 'Done' && t.status_name !== 'Killed' && t.due_date && new Date(t.due_date).getTime() < now).length
+
+    const projPriority = p.priority || 'medium'
+    const projMult = projectMultipliers[projPriority] || 1.25
+    const inProgWeight = inProgTasks.reduce((sum, t) => sum + (taskWeights[t.priority] || 2), 0)
+    const priorityScore = Number((projMult * inProgWeight + projMult).toFixed(2))
 
     const historicalDone = p.historical_done_count || 0
     const totalLifetimeDone = historicalDone + done
@@ -668,6 +776,8 @@ const projectSummaries = computed(() => {
 
     return {
       ...p,
+      priority: projPriority,
+      priorityScore,
       total,
       done,
       inProg,
@@ -692,12 +802,153 @@ const activeProjectTasks = computed(() => {
   return tasks.value.filter(t => t.project_id === activeProjectId.value)
 })
 
-// Filtered projects based on active / archived tab
+const projectTaskScoreSort = ref('score-asc')
+
+const sortedActiveProjectTasks = computed(() => {
+  const list = [...activeProjectTasks.value]
+  if (projectTaskScoreSort.value === 'default') return list
+
+  const asc = projectTaskScoreSort.value === 'score-asc'
+  return list.sort((a, b) => {
+    const sa = getTaskScore(a)
+    const sb = getTaskScore(b)
+    if (sa === null && sb === null) return 0
+    if (sa === null) return 1
+    if (sb === null) return -1
+    if (sa !== sb) return asc ? sa - sb : sb - sa
+    const da = getTaskDurationMs(a) ?? 0
+    const db = getTaskDurationMs(b) ?? 0
+    return asc ? db - da : da - db
+  })
+})
+
+function getTaskDurationMs(task) {
+  const isTerminal = task.status_name === 'Done' || task.status_name === 'Killed' || !!task.completed_at
+  if (!isTerminal || !task.created_at) return null
+  const start = new Date(task.created_at).getTime()
+  const end = new Date(task.completed_at || task.updated_at).getTime()
+  if (Number.isNaN(start) || Number.isNaN(end)) return null
+  return Math.max(0, end - start)
+}
+
+function formatDuration(ms) {
+  if (ms === null || ms === undefined) return ''
+  const secs = Math.round(ms / 1000)
+  if (secs < 60) return `${secs}s`
+  const mins = Math.round(ms / 60000)
+  if (mins < 60) return `${mins}m`
+  const hours = ms / 3600000
+  if (hours < 24) return `${hours.toFixed(1)}h`
+  const days = ms / 86400000
+  return `${days.toFixed(1)}d`
+}
+
+function getTaskScore(task) {
+  if (task.status_name !== 'Done') return null
+  const ms = getTaskDurationMs(task)
+  if (ms === null) return null
+
+  if (task.due_date) {
+    const startMs = new Date(task.created_at).getTime()
+    const endMs = new Date(task.completed_at || task.updated_at).getTime()
+    const dueMs = new Date(task.due_date).getTime()
+    if (!Number.isNaN(dueMs)) {
+      if (endMs <= dueMs) {
+        // Completed before/on due date -> Easy (75..100)
+        const windowMs = Math.max(3600000, dueMs - startMs)
+        return Math.min(100, Math.max(75, Math.round(75 + 25 * ((dueMs - endMs) / windowMs))))
+      }
+      // Completed after due date -> Hard / Longest (<= 40)
+      const lateHours = (endMs - dueMs) / 3600000
+      return Math.round(40 / (1 + lateHours / 12))
+    }
+  }
+
+  const hours = ms / 3600000
+  return Math.round(100 / (1 + hours / 24))
+}
+
+function getScoreDifficulty(score) {
+  if (score === null || score === undefined) return ''
+  if (score >= 70) return 'Easy'
+  if (score >= 40) return 'Medium'
+  return 'Hard'
+}
+
+function getScoreZone(score) {
+  if (score === null || score === undefined) return { key: 'none', label: 'No Data' }
+  if (score >= 70) return { key: 'sweet-spot', label: '🟢 Sweet Spot' }
+  if (score >= 40) return { key: 'choke-point', label: '🟡 Choke Point' }
+  return { key: 'break-point', label: '🔴 Break Point' }
+}
+
+// Per-task score: 100 / (1 + taskHours / 24); Project overall score: mean of per-task scores
+const activeProjectCompletionMetrics = computed(() => {
+  const scored = activeProjectTasks.value
+    .map(t => ({ task: t, ms: getTaskDurationMs(t), score: getTaskScore(t) }))
+    .filter(item => item.score !== null)
+
+  // Identify pipeline choke stage among open tasks
+  const openStageCounts = {}
+  for (const t of activeProjectTasks.value) {
+    if (t.status_name !== 'Done' && t.status_name !== 'Killed') {
+      const stage = t.status_name || 'Unknown'
+      openStageCounts[stage] = (openStageCounts[stage] || 0) + 1
+    }
+  }
+  let chokeStage = ''
+  let chokeStageCount = 0
+  for (const [stage, count] of Object.entries(openStageCounts)) {
+    if (count > chokeStageCount) {
+      chokeStage = stage
+      chokeStageCount = count
+    }
+  }
+
+  if (scored.length === 0) {
+    return {
+      count: 0,
+      meanLabel: '—',
+      overallScore: null,
+      zone: getScoreZone(null),
+      sweetSpotCount: 0,
+      chokePointCount: 0,
+      breakPointCount: 0,
+      slowestLabel: '—',
+      chokeStage,
+      chokeStageCount
+    }
+  }
+
+  const meanMs = scored.reduce((sum, item) => sum + item.ms, 0) / scored.length
+  const overallScore = Math.round(scored.reduce((sum, item) => sum + item.score, 0) / scored.length)
+  const sweetSpotCount = scored.filter(i => i.score >= 70).length
+  const chokePointCount = scored.filter(i => i.score >= 40 && i.score < 70).length
+  const breakPointCount = scored.filter(i => i.score < 40).length
+  const maxMs = Math.max(...scored.map(i => i.ms))
+
+  return {
+    count: scored.length,
+    meanLabel: formatDuration(meanMs),
+    overallScore,
+    zone: getScoreZone(overallScore),
+    sweetSpotCount,
+    chokePointCount,
+    breakPointCount,
+    slowestLabel: formatDuration(maxMs),
+    chokeStage,
+    chokeStageCount
+  }
+})
+
+// Filtered projects based on active / archived tab, ordered by priorityScore DESC
 const filteredProjectSummaries = computed(() => {
   if (projectFilterTab.value === 'archived') {
     return projectSummaries.value.filter(p => p.is_archived)
   }
-  return projectSummaries.value.filter(p => !p.is_archived)
+  return projectSummaries.value
+    .filter(p => !p.is_archived)
+    .sort((a, b) => b.priorityScore - a.priorityScore)
 })
 
 // Subtask percentage in Edit Modal
@@ -761,7 +1012,8 @@ async function handleCreateProject() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: newProjectName.value.trim(),
-        description: newProjectDesc.value.trim()
+        description: newProjectDesc.value.trim(),
+        priority: newProjectPriority.value
       })
     })
 
@@ -770,6 +1022,7 @@ async function handleCreateProject() {
       isProjectModalOpen.value = false
       newProjectName.value = ''
       newProjectDesc.value = ''
+      newProjectPriority.value = 'medium'
       await fetchProjects()
       await fetchTasks()
     }
@@ -821,12 +1074,42 @@ async function deleteTask(taskId) {
   }
 }
 
-// Drag & drop
-function onDragStart(task) {
+// Drag & drop (tasks & status columns)
+function onDragStart(task, event) {
+  if (event) event.stopPropagation()
+  draggedColumnId.value = null
   draggedTask.value = task
 }
 
+function onColumnDragStart(col, event) {
+  draggedTask.value = null
+  draggedColumnId.value = col.id
+  if (event?.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+  }
+}
+
+async function onColumnDrop(targetCol) {
+  const fromId = draggedColumnId.value
+  draggedColumnId.value = null
+  if (!fromId || !targetCol || fromId === targetCol.id) return
+
+  const fromIdx = statusTags.value.findIndex(s => s.id === fromId)
+  const toIdx = statusTags.value.findIndex(s => s.id === targetCol.id)
+  if (fromIdx === -1 || toIdx === -1) return
+
+  const updated = [...statusTags.value]
+  const [moved] = updated.splice(fromIdx, 1)
+  updated.splice(toIdx, 0, moved)
+  statusTags.value = updated
+  await saveStatusTagOrder()
+}
+
 function onDrop(targetStatus) {
+  if (draggedColumnId.value && targetStatus) {
+    onColumnDrop(targetStatus)
+    return
+  }
   if (draggedTask.value && targetStatus) {
     moveTask(draggedTask.value, targetStatus.id)
     draggedTask.value = null
@@ -859,27 +1142,9 @@ onUnmounted(() => {
     <!-- Top Navigation Header -->
     <header class="header">
       <div class="header-left">
-        <div class="logo" @click="currentView = 'overview'">
-          <span class="logo-icon">⚡</span>
+        <div class="logo" @click="currentView = 'overview'; selectedProject = ''; fetchStatusTags(); fetchTasks()">
+          <img src="/logo.jpg" alt="TaskMaster logo" class="logo-img" />
           <h1>TaskMaster</h1>
-        </div>
-
-        <!-- View Navigation Tabs (Clean tabs: no project name in navbar) -->
-        <div class="view-tabs">
-          <button 
-            class="tab-btn" 
-            :class="{ active: currentView === 'overview' }"
-            @click="currentView = 'overview'; selectedProject = ''; fetchTasks()"
-          >
-            📊 Overview
-          </button>
-          <button 
-            class="tab-btn" 
-            :class="{ active: currentView === 'board' }"
-            @click="currentView = 'board'; fetchTasks()"
-          >
-            📋 Board
-          </button>
         </div>
       </div>
 
@@ -948,9 +1213,12 @@ onUnmounted(() => {
             @click="p.is_archived ? openProjectSummaryPage(p) : openProjectBoard(p.id)"
           >
             <div class="project-card-top">
-              <h4>{{ p.name }}</h4>
+              <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+                <h4>{{ p.name }}</h4>
+                <span class="badge" :class="'badge-' + p.priority">{{ p.priority }}</span>
+              </div>
               <div class="card-top-right">
-                <span class="health-badge-sm" :class="'health-' + p.health">{{ p.healthLabel }}</span>
+                <span class="health-dot-badge" :class="'health-' + p.health" :title="p.healthLabel"></span>
                 <!-- Three-Dot Menu Button with Popover -->
                 <div class="project-menu-container" @click.stop>
                   <button class="btn-dots" @click.stop="toggleProjectMenu(p.id)" title="Project options">⋮</button>
@@ -966,18 +1234,10 @@ onUnmounted(() => {
               </div>
             </div>
             <p v-if="p.description" class="project-desc">{{ p.description }}</p>
-            <div class="progress-bar-bg">
-              <div class="progress-bar-fill" :style="{ width: p.completionRate + '%' }"></div>
-            </div>
-            <div class="project-stats">
-              <span class="text-neon">🏆 {{ p.totalLifetimeDone }} Done</span>
-              <span>⚡ {{ p.inProg }} Active</span>
-              <span>⏳ {{ p.pending }} Pending</span>
-            </div>
             <div class="project-card-footer" @click.stop>
-              <span class="card-rate-text">{{ p.completionRate }}% completed</span>
-              <button v-if="!p.is_archived" class="btn-text" @click="openProjectBoard(p.id)">Open Board →</button>
-              <button v-else class="btn-text-info" @click="openProjectSummaryPage(p)">View Summary →</button>
+              <span class="card-rate-text">{{ p.is_archived ? 'Archived' : 'Active' }}</span>
+              <button v-if="!p.is_archived" type="button" class="btn-text" @click="openProjectBoard(p.id)">Open Board →</button>
+              <button v-else type="button" class="btn-text-info" @click="openProjectSummaryPage(p)">View Summary →</button>
             </div>
           </div>
 
@@ -1073,6 +1333,38 @@ onUnmounted(() => {
               <div class="focus-item-right">
                 <span v-if="task.isOverdue" class="overdue-tag">⚠️ Overdue</span>
                 <span v-else-if="task.due_date" class="due-tag">📅 {{ formatDate(task.due_date) }}</span>
+                <span class="arrow-icon">→</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Due & Upcoming Tasks -->
+        <div class="panel">
+          <div class="panel-header">
+            <h3>📅 Due &amp; Upcoming Tasks</h3>
+            <span class="badge-count">{{ dueTasks.length }} Due</span>
+          </div>
+          <div class="panel-body">
+            <div v-if="dueTasks.length === 0" class="empty-state">
+              No open tasks with due dates.
+            </div>
+            <div
+              v-for="task in dueTasks.slice(0, 6)"
+              :key="'due-' + task.id"
+              class="focus-item"
+              @click="openProjectBoard(task.project_id)"
+            >
+              <div class="focus-item-left">
+                <span class="badge" :class="'badge-' + task.priority">{{ task.priority }}</span>
+                <div>
+                  <div class="focus-title">{{ task.title }}</div>
+                  <div class="focus-meta">📁 {{ task.project_name }} • {{ task.status_name }}</div>
+                </div>
+              </div>
+              <div class="focus-item-right">
+                <span v-if="task.isOverdue" class="overdue-tag">⚠️ Overdue ({{ formatDate(task.due_date) }})</span>
+                <span v-else class="due-tag">📅 {{ formatDate(task.due_date) }}</span>
                 <span class="arrow-icon">→</span>
               </div>
             </div>
@@ -1203,21 +1495,74 @@ onUnmounted(() => {
           <div class="metric-subtext">{{ activeProjectSummary.healthReason }}</div>
           <div class="metric-footer">{{ activeProjectSummary.overdue }} overdue task(s)</div>
         </div>
+
+        <div class="metric-card">
+          <div class="metric-top">
+            <span class="metric-label">Overall Project Score</span>
+            <span class="metric-icon">⚡</span>
+          </div>
+          <div class="metric-value text-neon">
+            {{ activeProjectCompletionMetrics.overallScore !== null ? activeProjectCompletionMetrics.overallScore : '—' }}
+            <span v-if="activeProjectCompletionMetrics.overallScore !== null" class="metric-denom">/ 100</span>
+          </div>
+          <div class="metric-subtext">
+            {{ activeProjectCompletionMetrics.count > 0 ? `${activeProjectCompletionMetrics.zone.label} • Mean ${activeProjectCompletionMetrics.meanLabel}` : 'No completed (Done) tasks yet' }}
+          </div>
+          <div class="metric-footer text-muted">Mean of Done task scores ({{ activeProjectCompletionMetrics.count }} tasks)</div>
+        </div>
+      </section>
+
+      <!-- Sweet Spot / Choke Point / Break Point Breakdown -->
+      <section class="score-zones-grid">
+        <div class="zone-card zone-sweet-spot">
+          <div class="zone-header">
+            <span>🟢 Sweet Spot</span>
+            <span class="zone-range">Score ≥ 70 (≤ 10h)</span>
+          </div>
+          <div class="zone-value">{{ activeProjectCompletionMetrics.sweetSpotCount }} <span class="metric-denom">tasks</span></div>
+          <div class="zone-desc">Healthy, fast turnaround</div>
+        </div>
+
+        <div class="zone-card zone-choke-point">
+          <div class="zone-header">
+            <span>🟡 Choke Point</span>
+            <span class="zone-range">Score 40–69 (10h–36h)</span>
+          </div>
+          <div class="zone-value">{{ activeProjectCompletionMetrics.chokePointCount }} <span class="metric-denom">tasks</span></div>
+          <div class="zone-desc">
+            {{ activeProjectCompletionMetrics.chokeStage ? `Open bottleneck: ${activeProjectCompletionMetrics.chokeStage} (${activeProjectCompletionMetrics.chokeStageCount})` : 'No open bottleneck stage' }}
+          </div>
+        </div>
+
+        <div class="zone-card zone-break-point">
+          <div class="zone-header">
+            <span>🔴 Break Point</span>
+            <span class="zone-range">Score &lt; 40 (&gt; 36h)</span>
+          </div>
+          <div class="zone-value">{{ activeProjectCompletionMetrics.breakPointCount }} <span class="metric-denom">tasks</span></div>
+          <div class="zone-desc">Slowest task: {{ activeProjectCompletionMetrics.slowestLabel }}</div>
+        </div>
       </section>
 
       <!-- Tasks in this Project Preview -->
       <section class="project-tasks-preview">
         <div class="preview-header">
           <h3>Tasks in {{ activeProjectSummary.name }} ({{ activeProjectTasks.length }})</h3>
-          <div style="display:flex; gap:10px;">
-            <button v-if="!activeProjectSummary.is_archived" class="btn-secondary btn-sm" @click="openProjectBoard(activeProjectSummary.id)">📋 View Board</button>
-            <button v-if="!activeProjectSummary.is_archived" class="btn-primary btn-sm" @click="openNewTaskModal(activeProjectSummary.id)">+ New Task</button>
+          <div style="display:flex; align-items:center; gap:10px;">
+            <label for="project-score-sort" class="sort-label">Order:</label>
+            <select id="project-score-sort" name="score_sort" v-model="projectTaskScoreSort" class="priority-select">
+              <option value="score-asc">Score: Lowest First (Most Time-Consuming)</option>
+              <option value="score-desc">Score: Highest First (Fastest)</option>
+              <option value="default">Default Order</option>
+            </select>
+            <button v-if="!activeProjectSummary.is_archived" type="button" class="btn-secondary btn-sm" @click="openProjectBoard(activeProjectSummary.id)">📋 View Board</button>
+            <button v-if="!activeProjectSummary.is_archived" type="button" class="btn-primary btn-sm" @click="openNewTaskModal(activeProjectSummary.id)">+ New Task</button>
           </div>
         </div>
 
         <div class="tasks-table">
           <div 
-            v-for="t in activeProjectTasks" 
+            v-for="t in sortedActiveProjectTasks" 
             :key="t.id" 
             class="task-row" 
             @click="openEditModal(t)"
@@ -1231,6 +1576,21 @@ onUnmounted(() => {
               <span v-if="t.total_subtasks > 0" class="subtask-mini-pill">☑️ {{ t.done_subtasks }}/{{ t.total_subtasks }}</span>
             </div>
             <div class="task-row-right">
+              <span
+                v-if="getTaskDurationMs(t) !== null"
+                class="duration-tag"
+                title="Time from creation to terminal state"
+              >
+                ⏱️ {{ formatDuration(getTaskDurationMs(t)) }}
+              </span>
+              <span
+                v-if="getTaskScore(t) !== null"
+                class="score-pill"
+                :class="'score-' + getScoreZone(getTaskScore(t)).key"
+                :title="getScoreZone(getTaskScore(t)).label"
+              >
+                Score {{ getTaskScore(t) }} · {{ getScoreDifficulty(getTaskScore(t)) }}
+              </span>
               <span class="status-pill">{{ t.status_name }}</span>
               <span v-if="t.due_date" class="due-tag">📅 {{ formatDate(t.due_date) }}</span>
             </div>
@@ -1253,14 +1613,9 @@ onUnmounted(() => {
     <div v-else class="board-view-wrapper">
       <!-- Board Sub-Toolbar (Project selector, Priority filter, Search) -->
       <div class="board-toolbar">
-        <div class="toolbar-left">
-          <div class="project-picker">
-            <label>Project:</label>
-            <select v-model="selectedProject" @change="fetchTasks">
-              <option value="">All Projects</option>
-              <option v-for="p in projects.filter(p => !p.is_archived)" :key="p.id" :value="p.id">{{ p.name }}</option>
-            </select>
-          </div>
+        <div class="toolbar-left" style="display:flex; align-items:center; gap:12px;">
+          <button type="button" class="btn-back" @click="currentView = 'overview'; selectedProject = ''; fetchStatusTags(); fetchTasks()">← Back</button>
+          <h2 class="board-project-heading">📋 {{ selectedProjectName }}</h2>
         </div>
 
         <div class="toolbar-right">
@@ -1302,12 +1657,34 @@ onUnmounted(() => {
         @dragover.prevent
         @drop="onDrop(col)"
       >
-        <div class="column-header">
+        <div
+          class="column-header column-draggable"
+          draggable="true"
+          title="Drag column to reorder"
+          @dragstart="onColumnDragStart(col, $event)"
+          @dragend="draggedColumnId = null"
+        >
           <div class="column-title-group">
-            <span class="column-dot" :class="'dot-' + col.name.toLowerCase().replace(/\s+/g, '-')"></span>
+            <span class="drag-handle" aria-hidden="true">⋮⋮</span>
+            <span
+              class="column-dot"
+              :class="'dot-' + col.name.toLowerCase().replace(/\s+/g, '-')"
+              :style="col.color ? { backgroundColor: col.color, boxShadow: '0 0 8px ' + col.color } : {}"
+            ></span>
             <h3>{{ col.name }}</h3>
           </div>
-          <span class="task-count">{{ tasksForStatus(col.id).length }}</span>
+          <div class="column-header-actions">
+            <span class="task-count">{{ tasksForStatus(col.id).length }}</span>
+            <button
+              v-if="!col.is_system"
+              type="button"
+              class="btn-column-delete"
+              title="Delete custom status"
+              @click.stop="handleDeleteStatusTag(col)"
+            >
+              ×
+            </button>
+          </div>
         </div>
 
         <!-- Task Cards List -->
@@ -1317,7 +1694,7 @@ onUnmounted(() => {
             :key="task.id" 
             class="card"
             draggable="true"
-            @dragstart="onDragStart(task)"
+            @dragstart="onDragStart(task, $event)"
             @click="openEditModal(task)"
           >
             <div class="card-top">
@@ -1378,6 +1755,47 @@ onUnmounted(() => {
             Drop task here
           </div>
         </div>
+      </div>
+
+      <!-- + Add Custom Status Column after last status -->
+      <div class="add-status-column">
+        <button
+          v-if="!isAddingStatusColumn"
+          type="button"
+          class="btn-add-status-col"
+          title="Add custom status column"
+          @click="isAddingStatusColumn = true"
+        >
+          <span class="add-status-plus">+</span>
+          <span>Add Status</span>
+        </button>
+
+        <form v-else class="add-status-card" @submit.prevent="handleCreateStatusTag">
+          <label for="board-new-status-name">New Status Name</label>
+          <div class="add-status-inputs">
+            <input
+              id="board-new-status-name"
+              name="status_name"
+              type="text"
+              v-model="newBoardStatusName"
+              placeholder="e.g. Research, In Review"
+              autofocus
+              required
+            />
+            <input
+              id="board-new-status-color"
+              name="status_color"
+              type="color"
+              v-model="newBoardStatusColor"
+              title="Status color"
+              class="color-picker"
+            />
+          </div>
+          <div class="add-status-card-actions">
+            <button type="submit" class="btn-primary btn-sm">Add</button>
+            <button type="button" class="btn-secondary btn-sm" @click="isAddingStatusColumn = false; newBoardStatusName = ''; newBoardStatusColor = '#38bdf8'">Cancel</button>
+          </div>
+        </form>
       </div>
     </main>
   </div>
@@ -1621,9 +2039,20 @@ onUnmounted(() => {
           <button class="btn-close" @click="isProjectDetailModalOpen = false">×</button>
         </div>
         <div class="modal-body">
-          <div class="form-group">
-            <label>Project Name *</label>
-            <input type="text" v-model="projectDetail.name" required />
+          <div class="form-row">
+            <div class="form-group">
+              <label for="edit-proj-name">Project Name *</label>
+              <input id="edit-proj-name" name="name" type="text" v-model="projectDetail.name" required />
+            </div>
+            <div class="form-group">
+              <label for="edit-proj-priority">Priority</label>
+              <select id="edit-proj-priority" name="priority" v-model="projectDetail.priority">
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent</option>
+              </select>
+            </div>
           </div>
 
           <div class="form-group">
@@ -1759,8 +2188,17 @@ onUnmounted(() => {
         </div>
         <form @submit.prevent="handleCreateProject" class="modal-body">
           <div class="form-group">
-            <label>Project Name *</label>
-            <input type="text" v-model="newProjectName" placeholder="e.g. Website Redesign" required />
+            <label for="new-proj-name">Project Name *</label>
+            <input id="new-proj-name" name="name" type="text" v-model="newProjectName" placeholder="e.g. Website Redesign" required />
+          </div>
+          <div class="form-group">
+            <label for="new-proj-priority">Priority</label>
+            <select id="new-proj-priority" name="priority" v-model="newProjectPriority">
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="urgent">Urgent</option>
+            </select>
           </div>
           <div class="form-group">
             <label>Description</label>
@@ -1815,6 +2253,15 @@ onUnmounted(() => {
 .logo-icon {
   font-size: 22px;
   filter: drop-shadow(0 0 8px #38bdf8);
+}
+
+.logo-img {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  object-fit: cover;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.3);
 }
 
 .logo h1 {
@@ -2387,6 +2834,41 @@ onUnmounted(() => {
   border-radius: 4px;
 }
 
+.health-dot-badge {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.health-dot-badge.health-on-track {
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+}
+
+.health-dot-badge.health-attention {
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.7);
+}
+
+.health-dot-badge.health-lagging {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+}
+
+.health-dot-badge.health-archived {
+  background: #64748b;
+}
+
+.board-project-heading {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+  margin: 0;
+  letter-spacing: -0.2px;
+}
+
 .project-desc {
   font-size: 12px;
   color: #94a3b8;
@@ -2804,6 +3286,272 @@ onUnmounted(() => {
   border: 1px solid rgba(59, 130, 246, 0.2);
   padding: 2px 6px;
   border-radius: 4px;
+}
+
+.card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.type-tag-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+}
+
+.type-bug {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+
+.type-feature {
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.type-optimise {
+  border-color: rgba(250, 204, 21, 0.45);
+  color: #fde047;
+}
+
+.label-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid #38bdf8;
+  background: rgba(15, 23, 42, 0.7);
+}
+
+.add-label-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.label-color-group {
+  flex: 0 0 auto;
+}
+
+.color-picker {
+  width: 44px;
+  height: 36px;
+  padding: 2px !important;
+  cursor: pointer;
+}
+
+.column-draggable {
+  cursor: grab;
+}
+
+.column-draggable:active {
+  cursor: grabbing;
+}
+
+.drag-handle {
+  color: #64748b;
+  font-size: 12px;
+  letter-spacing: -1px;
+  user-select: none;
+}
+
+.column-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-column-delete {
+  background: none;
+  border: none;
+  color: #64748b;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.btn-column-delete:hover {
+  color: #f87171;
+}
+
+.add-status-column {
+  flex: 0 0 220px;
+  display: flex;
+  flex-direction: column;
+  align-self: flex-start;
+}
+
+.btn-add-status-col {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 2px dashed rgba(56, 189, 248, 0.35);
+  background: rgba(17, 24, 39, 0.65);
+  color: #7dd3fc;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+}
+
+.btn-add-status-col:hover {
+  border-color: #38bdf8;
+  background: rgba(22, 32, 51, 0.9);
+  color: #f8fafc;
+}
+
+.btn-add-status-col:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.add-status-plus {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.add-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #111827;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
+.add-status-card label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+.add-status-card input {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  background: #162033;
+  color: #f1f5f9;
+  font-size: 13px;
+  outline: none;
+}
+
+.add-status-card input:focus-visible {
+  border-color: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.4);
+}
+
+.add-status-card-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.add-status-inputs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.add-status-inputs input[type="text"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.duration-tag {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #6ee7b7;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.score-zones-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.sort-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+.zone-card {
+  background: #111827;
+  border: 1px solid rgba(59, 130, 246, 0.2);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.zone-sweet-spot { border-color: rgba(16, 185, 129, 0.35); }
+.zone-choke-point { border-color: rgba(245, 158, 11, 0.35); }
+.zone-break-point { border-color: rgba(239, 68, 68, 0.35); }
+
+.zone-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #e2e8f0;
+  margin-bottom: 6px;
+}
+
+.zone-range {
+  font-size: 11px;
+  font-weight: 500;
+  color: #94a3b8;
+}
+
+.zone-value {
+  font-size: 22px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.zone-desc {
+  font-size: 12px;
+  color: #94a3b8;
+  margin-top: 4px;
+}
+
+.score-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.score-sweet-spot {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: #6ee7b7;
+}
+
+.score-choke-point {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fcd34d;
+}
+
+.score-break-point {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
 }
 
 .card-badges {
