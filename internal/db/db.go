@@ -1,10 +1,13 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/sqlitedialect"
@@ -14,6 +17,26 @@ import (
 // DB wraps *bun.DB connection pool
 type DB struct {
 	*bun.DB
+}
+
+type debugQueryHook struct{}
+
+func (h *debugQueryHook) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+func (h *debugQueryHook) AfterQuery(ctx context.Context, event *bun.QueryEvent) {
+	dur := time.Since(event.StartTime)
+	if event.Err != nil {
+		slog.Debug("sql query failed", "duration", dur.String(), "query", event.Query, "err", event.Err)
+		return
+	}
+	slog.Debug("sql query", "duration", dur.String(), "query", event.Query)
+}
+
+// EnableDebug attaches a Bun query hook that logs SQL queries at debug level.
+func (db *DB) EnableDebug() {
+	db.AddQueryHook(&debugQueryHook{})
 }
 
 // InitDB opens/creates database for taskmaster
