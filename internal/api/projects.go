@@ -58,8 +58,9 @@ func (s *Server) GetProject(w http.ResponseWriter, r *http.Request) {
 // CreateProject adds a new project
 func (s *Server) CreateProject(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Priority    models.Priority `json:"priority"`
 	}
 	if err := utils.DecodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" {
 		utils.WriteError(w, http.StatusBadRequest, "project name is required")
@@ -72,12 +73,18 @@ func (s *Server) CreateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	priority := req.Priority
+	if !priority.IsValid() {
+		priority = models.PriorityMedium
+	}
+
 	id := uuid.New().String()
 	name := strings.TrimSpace(req.Name)
 	p := models.Project{
 		ID:          id,
 		Name:        name,
 		Description: strings.TrimSpace(req.Description),
+		Priority:    priority,
 		SortOrder:   sortOrder,
 	}
 
@@ -86,7 +93,7 @@ func (s *Server) CreateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	utils.WriteJSON(w, http.StatusCreated, map[string]string{"id": id, "name": name})
+	utils.WriteJSON(w, http.StatusCreated, map[string]string{"id": id, "name": name, "priority": string(priority)})
 }
 
 // UpdateProject edits project details or archives/unarchives it
@@ -108,9 +115,10 @@ func (s *Server) UpdateProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name        *string `json:"name"`
-		Description *string `json:"description"`
-		IsArchived  *bool   `json:"is_archived"`
+		Name        *string          `json:"name"`
+		Description *string          `json:"description"`
+		Priority    *models.Priority `json:"priority"`
+		IsArchived  *bool            `json:"is_archived"`
 	}
 	if err := utils.DecodeJSON(r, &req); err != nil {
 		utils.WriteError(w, http.StatusBadRequest, "invalid request body")
@@ -129,6 +137,10 @@ func (s *Server) UpdateProject(w http.ResponseWriter, r *http.Request) {
 			p.Description = trimmed
 			changed = true
 		}
+	}
+	if req.Priority != nil && req.Priority.IsValid() && p.Priority != *req.Priority {
+		p.Priority = *req.Priority
+		changed = true
 	}
 	if req.IsArchived != nil && p.IsArchived != *req.IsArchived {
 		p.IsArchived = *req.IsArchived

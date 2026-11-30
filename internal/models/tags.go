@@ -13,7 +13,7 @@ type StatusTag struct {
 	ID         string  `json:"id" bun:"id,pk"`
 	ProjectID  *string `json:"project_id,omitempty" bun:"project_id,nullzero"`
 	Name       string  `json:"name" bun:"name,notnull"`
-	Color      string  `json:"color,omitempty" bun:"-"`
+	Color      string  `json:"color,omitempty" bun:"color"`
 	SortOrder  int     `json:"sort_order" bun:"sort_order,default:0"`
 	IsSystem   bool    `json:"is_system" bun:"is_system,default:false"`
 	IsInitial  bool    `json:"is_initial" bun:"is_initial,default:false"`

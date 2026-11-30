@@ -24,6 +24,7 @@ func (db *DB) Migrate() error {
 		id TEXT PRIMARY KEY,
 		name TEXT NOT NULL,
 		description TEXT,
+		priority TEXT NOT NULL DEFAULT 'medium',
 		sort_order INTEGER DEFAULT 0,
 		is_archived BOOLEAN DEFAULT 0,
 		historical_done_count INTEGER DEFAULT 0,
@@ -34,6 +35,7 @@ func (db *DB) Migrate() error {
 		id TEXT PRIMARY KEY,
 		project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
 		name TEXT NOT NULL,
+		color TEXT,
 		sort_order INTEGER NOT NULL,
 		is_system BOOLEAN DEFAULT 0,
 		is_initial BOOLEAN DEFAULT 0,
@@ -75,9 +77,11 @@ func (db *DB) Migrate() error {
 	}
 
 	// Graceful upgrades for existing databases
+	_, _ = db.Exec("ALTER TABLE projects ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium';")
 	_, _ = db.Exec("ALTER TABLE projects ADD COLUMN is_archived BOOLEAN DEFAULT 0;")
 	_, _ = db.Exec("ALTER TABLE projects ADD COLUMN historical_done_count INTEGER DEFAULT 0;")
 	_, _ = db.Exec("ALTER TABLE status_tags ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE CASCADE;")
+	_, _ = db.Exec("ALTER TABLE status_tags ADD COLUMN color TEXT;")
 	_, _ = db.Exec("ALTER TABLE tasks ADD COLUMN parent_task TEXT REFERENCES tasks(id) ON DELETE SET NULL;")
 	_, _ = db.Exec("ALTER TABLE tasks ADD COLUMN type_tag TEXT NOT NULL DEFAULT 'task';")
 	_, _ = db.Exec("ALTER TABLE tasks ADD COLUMN label_id TEXT REFERENCES labels(id) ON DELETE SET NULL;")

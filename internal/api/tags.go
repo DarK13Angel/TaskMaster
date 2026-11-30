@@ -37,6 +37,7 @@ func (s *Server) CreateStatusTag(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ProjectID     *string `json:"project_id"`
 		Name          string  `json:"name"`
+		Color         string  `json:"color"`
 		AfterStatusID string  `json:"after_status_id"`
 	}
 	if err := utils.DecodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" {
@@ -85,10 +86,16 @@ func (s *Server) CreateStatusTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	color := strings.TrimSpace(req.Color)
+	if color == "" {
+		color = "#38bdf8"
+	}
+
 	tag := models.StatusTag{
 		ID:        uuid.New().String(),
 		ProjectID: projectID,
 		Name:      name,
+		Color:     color,
 		IsSystem:  false,
 	}
 
