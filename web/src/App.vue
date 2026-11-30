@@ -614,68 +614,6 @@ async function saveStatusTagOrder() {
   }
 }
 
-async function fetchTypeTags() {
-  try {
-    const res = await fetch('/api/v1/type-tags')
-    if (res.ok) {
-      typeTags.value = await res.json()
-    }
-  } catch (err) {
-    showToast('Failed to load type tags', 'error')
-  }
-}
-
-async function fetchLabels() {
-  try {
-    const res = await fetch('/api/v1/labels')
-    if (res.ok) {
-      labels.value = await res.json()
-    }
-  } catch (err) {
-    showToast('Failed to load labels', 'error')
-  }
-}
-
-async function handleCreateLabel() {
-  if (!newLabelName.value.trim()) {
-    showToast('Label name is required', 'error')
-    return
-  }
-  try {
-    const res = await fetch('/api/v1/labels', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: newLabelName.value.trim(),
-        color: newLabelColor.value
-      })
-    })
-    if (!res.ok) {
-      const err = await res.json()
-      throw new Error(err.error || 'Failed to create label')
-    }
-    newLabelName.value = ''
-    showToast('Label created!', 'success')
-    await fetchLabels()
-  } catch (err) {
-    showToast(err.message, 'error')
-  }
-}
-
-async function handleDeleteLabel(labelId) {
-  try {
-    const res = await fetch(`/api/v1/labels/${labelId}`, { method: 'DELETE' })
-    if (!res.ok) throw new Error('Failed to delete label')
-    if (selectedLabelId.value === labelId) selectedLabelId.value = ''
-    if (newTask.label_id === labelId) newTask.label_id = ''
-    if (editingTask.label_id === labelId) editingTask.label_id = ''
-    showToast('Label deleted', 'info')
-    await fetchLabels()
-    await fetchTasks()
-  } catch (err) {
-    showToast(err.message, 'error')
-  }
-}
 
 async function fetchTasks() {
   try {
